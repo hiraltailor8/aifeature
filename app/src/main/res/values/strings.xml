@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI Features</string>
+    <string-array name="ai_features_array">
+        <item>Smart Reply</item>
+        <item>Language Detection</item>
+        <item>Translation</item>
+        <item>Smart Reminder</item>
+        <item>Message Prioritization</item>
+        <item>Summarization</item>
+    </string-array>
+
+    <string-array name="target_languages_array">
+        <item>English (en)</item>
+        <item>Spanish (es)</item>
+        <item>French (fr)</item>
+        <item>German (de)</item>
+    </string-array>
+</resources>
