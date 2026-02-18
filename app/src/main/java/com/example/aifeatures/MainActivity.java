@@ -1,5 +1,11 @@
 package com.example.aifeatures;
 
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
@@ -12,13 +18,15 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 // --- NEW IMPORTS FOR MODULE INSTALLATION ---
 import com.google.android.gms.common.moduleinstall.ModuleInstall;
 import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
-import com.google.android.gms.common.api.OptionalModuleApi;
 import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
 // -------------------------------------------
 
@@ -39,8 +47,10 @@ import com.google.mlkit.nl.entityextraction.EntityAnnotation;
 import com.google.mlkit.nl.entityextraction.EntityExtraction;
 import com.google.mlkit.nl.entityextraction.EntityExtractor;
 import com.google.mlkit.nl.entityextraction.EntityExtractorOptions;
+import com.google.mlkit.nl.languageid.IdentifiedLanguage;
 import com.google.mlkit.nl.languageid.LanguageIdentification;
 import com.google.mlkit.nl.languageid.LanguageIdentifier;
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions;
 import com.google.mlkit.nl.smartreply.SmartReply;
 import com.google.mlkit.nl.smartreply.SmartReplyGenerator;
 import com.google.mlkit.nl.smartreply.SmartReplySuggestion;
@@ -53,10 +63,14 @@ import com.google.mlkit.nl.translate.TranslatorOptions;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String TAG = "AIFeaturesApp";
+    private static final String CHANNEL_ID = "ai_model_download_channel";
+    private static final int NOTIFICATION_ID = 1001;
+    private static final int PERMISSION_REQUEST_CODE = 100;
 
     private Spinner featureSpinner;
     private Spinner languageSpinner;
@@ -72,6 +86,9 @@ public class MainActivity extends AppCompatActivity {
     private String selectedLanguageCode = "en";
     private String selectedFeature;
 
+    private NotificationManagerCompat notificationManager;
+    private NotificationCompat.Builder notificationBuilder;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -86,6 +103,9 @@ public class MainActivity extends AppCompatActivity {
 
         selectedFeature = (String) featureSpinner.getSelectedItem();
 
+        notificationManager = NotificationManagerCompat.from(this);
+        createNotificationChannel();
+
         // 2. Initialize Clients (Moved here so they are ready for ModuleInstall)
         initializeClients();
 
@@ -94,6 +114,79 @@ public class MainActivity extends AppCompatActivity {
 
         // 4. Setup Listeners
         setupListeners();
+
+        // Request notification permission for Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, PERMISSION_REQUEST_CODE);
+            }
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            CharSequence name = "AI Model Downloads";
+            String description = "Shows the status of AI model downloads";
+            int importance = NotificationManager.IMPORTANCE_LOW;
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, name, importance);
+            channel.setDescription(description);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void showDownloadNotification(String title, String content, int progress, boolean indeterminate) {
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        if (notificationBuilder == null) {
+            notificationBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true);
+        }
+
+        notificationBuilder.setContentTitle(title)
+                .setContentText(content)
+                .setProgress(100, progress, indeterminate);
+
+        notificationManager.notify(NOTIFICATION_ID, notificationBuilder.build());
+    }
+
+    private void updateNotification(String title, String content, boolean completed) {
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        if (notificationBuilder != null) {
+            notificationBuilder.setContentTitle(title)
+                    .setContentText(content)
+                    .setProgress(0, 0, false)
+                    .setOngoing(!completed);
+            
+            if (completed) {
+                notificationBuilder.setSmallIcon(android.R.drawable.stat_sys_download_done);
+            } else {
+                notificationBuilder.setSmallIcon(android.R.drawable.stat_sys_download);
+            }
+
+            notificationManager.notify(NOTIFICATION_ID, notificationBuilder.build());
+            
+            if (completed) {
+                // Keep it for a while or let the user dismiss it
+                notificationBuilder.setAutoCancel(true);
+                notificationManager.notify(NOTIFICATION_ID, notificationBuilder.build());
+            }
+        }
+    }
+
+    private void cancelNotification() {
+        notificationManager.cancel(NOTIFICATION_ID);
+        notificationBuilder = null;
     }
 
     private void initializeClients() {
@@ -103,7 +196,11 @@ public class MainActivity extends AppCompatActivity {
 
         smartReply = SmartReply.getClient();
 
-        languageIdentifier = LanguageIdentification.getClient();
+        // Initialize Language Identifier with a lower threshold for better detection
+        languageIdentifier = LanguageIdentification.getClient(
+                new LanguageIdentificationOptions.Builder()
+                        .setConfidenceThreshold(0.3f)
+                        .build());
 
         // Initialize Summarizer (GenAI)
         SummarizerOptions sumOptions = SummarizerOptions.builder(this).build();
@@ -130,6 +227,7 @@ public class MainActivity extends AppCompatActivity {
                         if (totalBytes > 0) {
                             int progress = (int) (progressInfo.getBytesDownloaded() * 100 / totalBytes);
                             Log.d(TAG, "Downloading modules: " + progress + "%");
+                            showDownloadNotification("Downloading AI Modules", "Progress: " + progress + "%", progress, false);
                         }
                     }
                 })
@@ -148,6 +246,7 @@ public class MainActivity extends AppCompatActivity {
                 .addOnFailureListener(e -> {
                     Log.e(TAG, "Failed to install AI models", e);
                     Toast.makeText(this, "Failed to download AI models.", Toast.LENGTH_LONG).show();
+                    updateNotification("AI Module Download Failed", e.getMessage(), true);
                 });
 
         // Separately handle Entity Extractor model download
@@ -204,6 +303,14 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 selectedFeature = (String) parent.getSelectedItem();
+
+                // Toggle language spinner visibility based on feature
+                if ("Language Detection".equals(selectedFeature)) {
+                    languageSpinner.setVisibility(View.GONE);
+                } else {
+                    languageSpinner.setVisibility(View.VISIBLE);
+                }
+
                 if (selectedFeature.equals("Translation") && !selectedLanguageCode.equals("en")) {
                     downloadTranslationModel(selectedLanguageCode);
                 }
@@ -268,7 +375,8 @@ public class MainActivity extends AppCompatActivity {
         long duration = endTime - startTime;
         String timeInfo = "\n\n(Time taken: " + duration + " ms)";
 
-        if (!selectedLanguageCode.equals("en") && translator != null) {
+        // Only translate result if NOT performing Language Detection
+        if (!"Language Detection".equals(selectedFeature) && !selectedLanguageCode.equals("en") && translator != null) {
             translator.translate(resultText)
                     .addOnSuccessListener(translatedText -> {
                         outputTextView.setText(translatedText + timeInfo);
@@ -307,10 +415,30 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void runLanguageDetection(String text, long startTime) {
-        languageIdentifier.identifyLanguage(text)
-                .addOnSuccessListener(languageCode -> {
-                    String result = languageCode.equals("und") ? "Could not identify language." : "Language Detection: " + languageCode;
-                    showResult(result, startTime);
+        languageIdentifier.identifyPossibleLanguages(text)
+                .addOnSuccessListener(identifiedLanguages -> {
+                    StringBuilder result = new StringBuilder("Language Detection Results:\n\n");
+                    boolean detected = false;
+
+                    for (IdentifiedLanguage lang : identifiedLanguages) {
+                        String code = lang.getLanguageTag();
+                        if (!code.equals("und")) {
+                            String name = new Locale(code).getDisplayLanguage();
+                            result.append("Language: ").append(name)
+                                  .append(" (").append(code).append(")\n")
+                                  .append("Confidence: ").append(String.format("%.2f", lang.getConfidence()))
+                                  .append("\n\n");
+                            detected = true;
+                            // Showing only the top most likely result for clarity
+                            break; 
+                        }
+                    }
+
+                    if (!detected) {
+                        showResult("Language Detection: Could not identify language with high enough confidence.", startTime);
+                    } else {
+                        showResult(result.toString().trim(), startTime);
+                    }
                 })
                 .addOnFailureListener(e -> showResult("Language Detection failed: " + e.getMessage(), startTime));
     }
@@ -326,12 +454,25 @@ public class MainActivity extends AppCompatActivity {
                 .build();
         translator = Translation.getClient(options);
 
+        // Disable button while downloading
+        processButton.setEnabled(false);
+        outputTextView.setText("Downloading translation model (" + targetLangCode + ")...");
+        showDownloadNotification("Downloading Translation Model", "Downloading " + targetLangCode + " model...", 0, true);
+
         // Translator handles its own model download via downloadModelIfNeeded
         translator.downloadModelIfNeeded()
-                .addOnSuccessListener(v -> Log.d(TAG, "Translation model ready: " + targetLangCode))
+                .addOnSuccessListener(v -> {
+                    Log.d(TAG, "Translation model ready: " + targetLangCode);
+                    processButton.setEnabled(true);
+                    outputTextView.setText("Translation model ready.");
+                    updateNotification("Translation Model Ready", targetLangCode + " model downloaded successfully.", true);
+                })
                 .addOnFailureListener(e -> {
+                    processButton.setEnabled(true);
                     Toast.makeText(this, "Trans Model download failed", Toast.LENGTH_SHORT).show();
                     Log.e(TAG, "Model download failed for " + targetLangCode, e);
+                    outputTextView.setText("Translation model download failed.");
+                    updateNotification("Translation Model Download Failed", e.getMessage(), true);
                 });
     }
 
@@ -340,35 +481,67 @@ public class MainActivity extends AppCompatActivity {
             showResult("Translation: English to English is already " + text, startTime);
             return;
         }
+
         if (translator == null) {
-            downloadTranslationModel(targetLangCode);
-            showResult("Model was not ready. Attempting download...", startTime);
-            return;
+            TranslatorOptions options = new TranslatorOptions.Builder()
+                    .setSourceLanguage(TranslateLanguage.ENGLISH)
+                    .setTargetLanguage(targetLangCode)
+                    .build();
+            translator = Translation.getClient(options);
         }
 
-        translator.translate(text)
-                .addOnSuccessListener(translatedText -> showResult("Translated (" + targetLangCode + "): " + translatedText, startTime))
-                .addOnFailureListener(e -> showResult("Translation failed: " + e.getMessage(), startTime));
+        // Wait for model download before translating to fix "model file not found" error
+        processButton.setEnabled(false);
+        outputTextView.setText("Ensuring translation model is ready...");
+        showDownloadNotification("Preparing Translation", "Ensuring model is downloaded...", 0, true);
+
+        translator.downloadModelIfNeeded()
+                .addOnSuccessListener(v -> {
+                    processButton.setEnabled(true);
+                    updateNotification("Translation Model Ready", "Model is ready for use.", true);
+                    translator.translate(text)
+                            .addOnSuccessListener(translatedText -> showResult("Translated (" + targetLangCode + "): " + translatedText, startTime))
+                            .addOnFailureListener(e -> showResult("Translation failed: " + e.getMessage(), startTime));
+                })
+                .addOnFailureListener(e -> {
+                    processButton.setEnabled(true);
+                    showResult("Translation failed: Model download failed - " + e.getMessage(), startTime);
+                    updateNotification("Translation Model Error", e.getMessage(), true);
+                });
     }
 
     private void runSmartReminder(String text, long startTime) {
-        entityExtractor.annotate(text)
-                .addOnSuccessListener(annotations -> {
-                    if (annotations.isEmpty()) {
-                        showResult("Smart Reminder: No dates/times found.", startTime);
-                        return;
-                    }
-                    StringBuilder result = new StringBuilder("Found reminders:\n");
-                    for (EntityAnnotation annotation : annotations) {
-                        for (Entity entity : annotation.getEntities()) {
-                            if (entity instanceof DateTimeEntity) {
-                                result.append("- ").append(annotation.getAnnotatedText()).append("\n");
-                            }
-                        }
-                    }
-                    showResult(result.toString(), startTime);
+        processButton.setEnabled(false);
+        outputTextView.setText("Ensuring Smart Reminder model is ready...");
+        showDownloadNotification("Preparing Smart Reminder", "Ensuring entity extraction model is downloaded...", 0, true);
+
+        entityExtractor.downloadModelIfNeeded()
+                .addOnSuccessListener(aVoid -> {
+                    processButton.setEnabled(true);
+                    updateNotification("Smart Reminder Ready", "Model is ready for use.", true);
+                    entityExtractor.annotate(text)
+                            .addOnSuccessListener(annotations -> {
+                                if (annotations.isEmpty()) {
+                                    showResult("Smart Reminder: No dates/times found.", startTime);
+                                    return;
+                                }
+                                StringBuilder result = new StringBuilder("Found reminders:\n");
+                                for (EntityAnnotation annotation : annotations) {
+                                    for (Entity entity : annotation.getEntities()) {
+                                        if (entity instanceof DateTimeEntity) {
+                                            result.append("- ").append(annotation.getAnnotatedText()).append("\n");
+                                        }
+                                    }
+                                }
+                                showResult(result.toString(), startTime);
+                            })
+                            .addOnFailureListener(e -> showResult("Smart Reminder failed: " + e.getMessage(), startTime));
                 })
-                .addOnFailureListener(e -> showResult("Smart Reminder failed: " + e.getMessage(), startTime));
+                .addOnFailureListener(e -> {
+                    processButton.setEnabled(true);
+                    showResult("Smart Reminder failed: Model download failed - " + e.getMessage(), startTime);
+                    updateNotification("Smart Reminder Model Error", e.getMessage(), true);
+                });
     }
 
     private void runMessagePrioritization(String text, long startTime) {
@@ -390,21 +563,30 @@ public class MainActivity extends AppCompatActivity {
                 } else if (featureStatus == FeatureStatus.DOWNLOADABLE) {
                     // Device supports it, need to download model first
                     runOnUiThread(() -> {
+                        processButton.setEnabled(false);
                         outputTextView.setText("Downloading AI model... This may take a few minutes.");
                         Toast.makeText(MainActivity.this, "Downloading Gemini Nano model...", Toast.LENGTH_LONG).show();
+                        showDownloadNotification("Downloading Summarization Model", "Starting download...", 0, true);
                     });
 
                     summarizer.downloadFeature(new DownloadCallback() {
                         @Override
                         public void onDownloadStarted(long bytesToDownload) {
                             Log.d(TAG, "Download started: " + (bytesToDownload / (1024 * 1024)) + " MB");
-                            runOnUiThread(() -> outputTextView.setText("Downloading model: " + (bytesToDownload / (1024 * 1024)) + " MB total"));
+                            runOnUiThread(() -> {
+                                outputTextView.setText("Downloading model: " + (bytesToDownload / (1024 * 1024)) + " MB total");
+                                showDownloadNotification("Downloading Summarization Model", "Total size: " + (bytesToDownload / (1024 * 1024)) + " MB", 0, false);
+                            });
                         }
 
                         @Override
                         public void onDownloadProgress(long totalBytesDownloaded) {
                             int mb = (int) (totalBytesDownloaded / (1024 * 1024));
-                            runOnUiThread(() -> outputTextView.setText("Downloaded: " + mb + " MB"));
+                            runOnUiThread(() -> {
+                                outputTextView.setText("Downloaded: " + mb + " MB");
+                                // We don't have total bytes here easily, but we can update text
+                                showDownloadNotification("Downloading Summarization Model", "Downloaded: " + mb + " MB", 0, true);
+                            });
                             Log.d(TAG, "Download progress: " + mb + " MB");
                         }
 
@@ -412,7 +594,9 @@ public class MainActivity extends AppCompatActivity {
                         public void onDownloadCompleted() {
                             Log.d(TAG, "Download completed! Running summarization...");
                             runOnUiThread(() -> {
+                                processButton.setEnabled(true);
                                 Toast.makeText(MainActivity.this, "Model ready! Summarizing...", Toast.LENGTH_SHORT).show();
+                                updateNotification("Summarization Model Ready", "Model downloaded successfully.", true);
                                 performSummarization(text, startTime);
                             });
                         }
@@ -421,8 +605,10 @@ public class MainActivity extends AppCompatActivity {
                         public void onDownloadFailed(GenAiException e) {
                             Log.e(TAG, "Download failed", e);
                             runOnUiThread(() -> {
+                                processButton.setEnabled(true);
                                 showResult("Model download failed: " + e.getMessage() +
                                         "\n\nPlease check your internet connection and try again.", startTime);
+                                updateNotification("Summarization Model Download Failed", e.getMessage(), true);
                             });
                         }
                     });
@@ -484,5 +670,17 @@ public class MainActivity extends AppCompatActivity {
         if (smartReply != null) smartReply.close();
         if (summarizer != null) summarizer.close();
         if (languageIdentifier != null) languageIdentifier.close();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Notification permission granted", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Notification permission denied. You won't see download progress in status bar.", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 }
